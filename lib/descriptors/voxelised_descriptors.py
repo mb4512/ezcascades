@@ -77,7 +77,7 @@ class _Voxel:
         if voxeltally == natoms:
             return True
         else:
-            mpiprint ("ERROR: Not all atoms accounted for in voxels.")
+            print("ERROR: Not all atoms accounted for in voxels.")
             return False
 
 

@@ -1,0 +1,52 @@
+{
+  "job_name": "test_cascade_500eV_30cubed",
+  "potential_path": "PATH_TO_POTENTIALS",
+  "scratch_dir": "scratch/test-cascade-500eV/data",
+  "sim_dir": "scratch/test-cascade-500eV/data/test_cascade_500eV_30cubed",
+  "potential": "WHHe_TMB_JPCM_2025.eam.he",
+
+  "composition": {"1": 1.0},
+  "masses": {"1": 183.84},
+  "znums": {"1": 74},
+
+  "write_data": 1,
+  "simulation_clear": 1,
+  "export_nth": 1,
+
+  "max_steps": 50000,
+  "etol": "1e-12",
+  "boxstress": {"x": 0.0, "y": 0.0, "z": 0.0},
+
+  "PKAfile": "pkafiles/500.0eV.pka",
+  "PKAmin": 50.0,
+  "PKAmax": 100000.0,
+  "edavg": 90.0,
+
+  "maxdpa": 0.00025,
+  "incrementdpa": 0.000025,
+
+  "temperature": 295.0,
+  "thermalisation_time": 5.0,
+  "melting_temperature": 3500.0,
+  "timestep": 0.002,
+  "langevin_damping_time": 16.4,
+  "barostat_damping_time": 50.0,
+
+  "stoppingfile": "stoppingfiles/W-W.dat",
+  "electronic_stopping_threshold": 10.0,
+
+  "maxtemperature": 10000.0,
+  "minruntime": 5.0,
+  "runCG": 0,
+
+  "nx": 30,
+  "ny": 30,
+  "nz": 30,
+
+  "ix": [1, 0, 0],
+  "iy": [0, 1, 0],
+  "iz": [0, 0, 1],
+
+  "initial": 0,
+  "initialtype": 0
+}

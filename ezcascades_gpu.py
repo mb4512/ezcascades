@@ -34,6 +34,8 @@ try:
     mode = 'MPI'
 
 except ImportError:
+    MPI = None
+    comm = MPI_to_serial()
     me = 0
     nprocs = 1
     mode = 'serial'
@@ -319,6 +321,9 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
     # min threshold displacement energy (eV), cascade fragmentation energy (eV), and average displacement threshold energy (eV)
     pkamin = all_input["PKAmin"]
     pkamax = all_input["PKAmax"]
+    valid_pkas = pkas[(pkas > pkamin) & (pkas <= pkamax)]
+    if valid_pkas.size == 0:
+        raise ValueError(f"PKA spectrum has no energies in the requested interval ({pkamin}, {pkamax}] eV")
     edavg = all_input["edavg"]
 
     # minimum electronic stopping energy (eV)
@@ -425,7 +430,14 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
                 lmp.command('fix fbaro all nph %s nreset 10' % nphstring) 
 
         # import log file and fetch last dose
-        logdata = np.loadtxt('%s/log/%s.log' % (simdir, job_name))
+        logpath = '%s/log/%s.log' % (simdir, job_name)
+        if not os.path.isfile(logpath) or os.path.getsize(logpath) == 0:
+            raise ValueError(f"Restart file exists but restart log is missing or empty: {logpath}")
+        logdata = np.loadtxt(logpath, comments='#')
+        if logdata.size == 0:
+            raise ValueError(f"Restart log contains no data rows: {logpath}")
+        if logdata.ndim == 1:
+            logdata = logdata[np.newaxis, :]
         dpadose = logdata[-1,1]
         iteration = int(logdata[-1,0])
         lmp.command("print '# restart' append %s/log/%s.log" % (simdir, job_name))
@@ -436,12 +448,12 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
         announce("Initialising structure from file: %s" % initial)
 
         # if neither initial nor restartfile have been given, initiate single crystal
-        lmp.command('create_box %d r_simbox' % nelements) 
-
         if initialtype == "data":
+            lmp.command('create_box %d r_simbox' % nelements)
             lmp.command('read_data %s' % initial)
 
         elif initialtype == "dump":
+            lmp.command('create_box %d r_simbox' % nelements)
             initialframe = get_dump_frame(initial)
 
             tri, flag = is_triclinic (initial)
@@ -656,7 +668,8 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
             lmp.command('run 0')
             lmp.command(f'run {voxeldescriptors.export_descriptors_nth} pre no post no') # propagate simulation (variables are not current after this)
 
-            voxeldescriptors.are_all_atoms_accounted () # make variables current, check for internal consistency 
+            if not voxeldescriptors.are_all_atoms_accounted():
+                raise RuntimeError("Descriptor voxel regions do not account for every atom")
             voxeldescriptors.set_atoms_to_averaged ()   # replace momentary atomic coordinates with time-averaged coordinates
 
             if all_input["export_averaged_trajectories"]:
@@ -726,6 +739,21 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
         return exc_rad
     exc_radius = np.vectorize (exclusion_radius)
 
+    # Repair unexpectedly large image flags once before starting cascades.
+    periodic_image_cutoff = 5
+    img = lmp.numpy.extract_atom('image')
+    nlocal = lmp.extract_global('nlocal', 0)
+    rst_rank = any(
+        abs(image_component) > periodic_image_cutoff
+        for atom_index in range(nlocal)
+        for image_component in lmp.decode_image_flags(img[atom_index])
+    )
+    if MPI is not None:
+        rst_rank = comm.allreduce(rst_rank, op=MPI.LOR)
+    if rst_rank:
+        announce(f'Found atoms with a Periodic Image Greater than {periodic_image_cutoff}; resetting image flags')
+        lmp.command('set atom * image 0 0 0')
+
     # run consecutive cascades 
     for cloop in range(1, int(1e6)):
    
@@ -785,9 +813,7 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
 
                 # lower limit: higher than dose limit
                 while (appdose <= max(0, (1.0-incrtol)*doselimit)):
-                    epka = 0.
-                    while (epka <= pkamin) or (epka > pkamax):
-                        epka = np.random.choice(pkas)
+                    epka = np.random.choice(valid_pkas)
                     cascade_pka += [epka]
 
                     # convert pka energies to damage energies
@@ -934,21 +960,29 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
         # simulation time value is not reset, so need to keep track of the difference 
         initial_time = float(lmp.get_thermo('time'))
 
+        cooled = False
         for k in range(maxloops):
-            lmp.command('run %d post no' % nsteps) 
-            current_temperature = float(lmp.get_thermo('temp')) 
+            lmp.command('run %d post no' % nsteps)
+            current_temperature = float(lmp.get_thermo('temp'))
             current_time = float(lmp.get_thermo('time'))
 
             if current_temperature <= tmax:
                 if (current_time-initial_time) > minruntime:
                     mpiprint("Reached maximal temperature and minimum run time, propagation complete.")
+                    cooled = True
                     break
                 else:
                     mpiprint("Reached maximal temperature but not minimum run time, propagating more.")
 
+        if not cooled:
+            raise RuntimeError(
+                f"Cooling did not reach temperature <= {tmax} K and minimum runtime "
+                f"{minruntime} ps within {maxloops * nsteps} steps"
+            )
+
 
         # if required, finish the iteration with CG minimisation
-        if runCG:
+        if runCG and athermal:
             # zero out velocities
             lmp.command('velocity all create 0.0 1 mom yes rot no')
  
@@ -970,17 +1004,17 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
                     lmp.command('fix f%sfree all box/relax %s %f vmax 0.0001 nreset 100' % (sij, sij, boxstress[sij]))
                 rxstate = "mixed"
 
-                lmp.command('min_modify line quadratic')
-                lmp.command('minimize %s 0 10000 10000' % (etolstring))
+            lmp.command('min_modify line quadratic')
+            lmp.command('minimize %s 0 10000 10000' % (etolstring))
 
-                # freeze box dimensions again
-                if rxstate == "tri":
-                    lmp.command('unfix ftri') 
-                elif rxstate == "aniso":
-                    lmp.command('unfix faniso')
-                else:
-                    for sij in boxstress:
-                        lmp.command('unfix f%sfree' % sij)
+            # freeze box dimensions again
+            if rxstate == "tri":
+                lmp.command('unfix ftri')
+            elif rxstate == "aniso":
+                lmp.command('unfix faniso')
+            else:
+                for sij in boxstress:
+                    lmp.command('unfix f%sfree' % sij)
         elif not athermal:
             # otherwise just rescale velocities to avoid temperature drift
             lmp.command('velocity all scale %f' % temp)
@@ -1006,7 +1040,8 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
         lmp.command('run 0')
         lmp.command(f'run {voxeldescriptors.export_descriptors_nth} pre no post no') # propagate simulation (variables are not current after this)
 
-        voxeldescriptors.are_all_atoms_accounted () # make variables current, check for internal consistency 
+        if not voxeldescriptors.are_all_atoms_accounted():
+            raise RuntimeError("Descriptor voxel regions do not account for every atom")
         voxeldescriptors.set_atoms_to_averaged ()   # replace momentary atomic coordinates with time-averaged coordinates
 
         if ((iteration + cloop) % voxeldescriptors.export_trajectories_nth) == 0:
@@ -1064,7 +1099,7 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
 if __name__ == "__main__":
     main()
 
-    if mode == 'MPI':
+    if MPI is not None:
         MPI.Finalize()
 
 

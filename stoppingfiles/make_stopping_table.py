@@ -11,6 +11,8 @@ def get_stoppingtable (path):
         right_units = False
         while "-----------" not in ll:
             ll = fopen.readline()
+            if not ll:
+                raise ValueError(f"Could not find stopping table header delimiter in {path}")
             if "Stopping Units =   eV / Angstrom" in ll:
                 right_units = True
         
@@ -21,6 +23,11 @@ def get_stoppingtable (path):
         while "-----------" not in ll:
             rawdata += [ll]    
             ll = fopen.readline()
+            if not ll:
+                raise ValueError(f"Could not find stopping table end delimiter in {path}")
+
+    if not rawdata:
+        raise ValueError(f"Stopping table contains no data rows: {path}")
 
     processing = np.array([row.strip().split()[:3] for row in rawdata])
     multiplier = [float(row.replace('MeV', '1e6').replace('keV', '1e3').replace('eV', '1')) 

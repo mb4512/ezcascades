@@ -132,8 +132,8 @@ def main():
                 restartpath = None
             restartfile = restartpath
             
-        if not os.path.exists("%s/%s" % (scrdir, job_name)):
-            os.mkdir("%s/%s" % (scrdir, job_name))
+        os.makedirs(os.path.join(simdir, "log"), exist_ok=True)
+        os.makedirs(os.path.join(scrdir, job_name), exist_ok=True)
 
     timestamp = comm.bcast(timestamp, root=0)
     restartfile = comm.bcast(restartfile, root=0)
@@ -289,6 +289,9 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
     # min threshold displacement energy (eV), cascade fragmentation energy (eV), and average displacement threshold energy (eV)
     pkamin = all_input["PKAmin"]
     pkamax = all_input["PKAmax"]
+    valid_pkas = pkas[(pkas > pkamin) & (pkas <= pkamax)]
+    if valid_pkas.size == 0:
+        raise ValueError(f"PKA spectrum has no energies in the requested interval ({pkamin}, {pkamax}] eV")
     edavg = all_input["edavg"]
 
     # minimum electronic stopping energy (eV)
@@ -451,7 +454,8 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
         iteration = 0
 
     # load potential
-    lmp.command('pair_style eam/alloy')
+    pair_style = 'eam/%s' % potname.rsplit('.', 1)[-1]
+    lmp.command('pair_style %s' % pair_style)
     lmp.command(('pair_coeff * * %s ' % potfile) + '%s '*nelements % tuple(potential.ele))
 
     # overwrite default masses
@@ -703,9 +707,7 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
 
                 # lower limit: higher than dose limit
                 while (appdose <= max(0, (1.0-incrtol)*doselimit)):
-                    epka = 0.
-                    while (epka <= pkamin) or (epka > pkamax):
-                        epka = np.random.choice(pkas)
+                    epka = np.random.choice(valid_pkas)
                     cascade_pka += [epka]
 
                     # convert pka energies to damage energies
@@ -852,6 +854,7 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
         # simulation time value is not reset, so need to keep track of the difference 
         initial_time = float(lmp.get_thermo('time'))
 
+        cooled = False
         for k in range(maxloops):
             lmp.command('run %d post no' % nsteps) 
             current_temperature = float(lmp.get_thermo('temp')) 
@@ -860,9 +863,13 @@ WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING''' % tem
             if current_temperature <= tmax:
                 if (current_time-initial_time) > minruntime:
                     mpiprint("Reached maximal temperature and minimum run time, propagation complete.")
+                    cooled = True
                     break
                 else:
                     mpiprint("Reached maximal temperature but not minimum run time, propagating more.")
+
+        if not cooled:
+            raise RuntimeError(f"Cooling condition was not reached within {maxloops * nsteps} steps")
 
         # if required, finish the iteration with CG minimisation
         if runCG:

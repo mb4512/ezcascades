@@ -313,6 +313,8 @@ def main():
 
             for _type in range(nelements):
                 indices = tuple(1 + np.where(composition_array == _type)[0])
+                if not indices:
+                    continue
                 lmp.command('group gtype id' + " %d"*len(indices) % indices)
                 lmp.command('set group gtype type %d' % (1+_type))
                 lmp.command('group gtype delete')
@@ -512,6 +514,7 @@ def main():
         # simulation time value is not reset, so need to keep track of the difference 
         initial_time = float(lmp.get_thermo('time'))
 
+        propagated = False
         for k in range(maxloops):
             lmp.command('run %d' % nsteps)
             current_time = float(lmp.get_thermo('time'))
@@ -522,7 +525,11 @@ def main():
 
             if (current_time-initial_time) > minruntime:
                 mpiprint("Reached minimum run time, propagation complete.")
+                propagated = True
                 break
+
+        if not propagated:
+            raise RuntimeError(f"Minimum runtime was not reached within {maxloops * nsteps} steps")
 
 
         lmp.close()

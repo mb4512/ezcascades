@@ -13,6 +13,12 @@ import argparse, textwrap
 
 # template to replace MPI functionality for single threaded use
 class MPI_to_serial():
+    def Get_rank(self):
+        return 0
+    def Get_size(self):
+        return 1
+    def Split(self, *args, **kwargs):
+        return self
     def bcast(self, *args, **kwargs):
         return args[0]
     def barrier(self):
@@ -25,7 +31,8 @@ try:
     rank = comm.Get_rank()
     nprocs = comm.Get_size()
     mode = 'MPI'
-except:
+except ImportError:
+    MPI = None
     rank = 0
     nprocs = 1
     comm = MPI_to_serial()
@@ -87,6 +94,9 @@ def main ():
 
 
     args = parser.parse_args()
+
+    if args.ranksperworker < 1:
+        parser.error("--ranksperworker must be at least 1")
 
     # split MPI comm into blocks of size rpw
     parentComm = comm 
@@ -296,7 +306,7 @@ def replica (args, comm=None, color=0):
         for _ni in range(nsamples): 
 
             # Start LAMMPS instance
-            lmp = lammps(comm=comm)
+            lmp = lammps(comm=comm) if MPI is not None else lammps()
 
             lmp.command('# Lammps input file')
             lmp.command('units metal')
@@ -344,6 +354,8 @@ def replica (args, comm=None, color=0):
 
                 for _type in range(nelements):
                     indices = tuple(1 + np.where(composition_array == _type)[0])
+                    if not indices:
+                        continue
                     lmp.command('group gtype id' + " %d"*len(indices) % indices)
                     lmp.command('set group gtype type %d' % (1+_type))
                     lmp.command('group gtype delete')
@@ -499,12 +511,17 @@ def replica (args, comm=None, color=0):
             # simulation time value is not reset, so need to keep track of the difference 
             initial_time = float(lmp.get_thermo('time'))
 
+            propagated = False
             for k in range(maxloops):
                 lmp.command('run %d' % nsteps)
                 current_time = float(lmp.get_thermo('time'))
                 if (current_time-initial_time) > minruntime:
                     mpiprint("Reached minimum run time, propagation complete.")
+                    propagated = True
                     break
+
+            if not propagated:
+                raise RuntimeError(f"Minimum runtime was not reached within {maxloops * nsteps} steps")
 
             # finish off with CG minimisation
             if runCG:

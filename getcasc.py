@@ -147,7 +147,7 @@ def main():
         logfiles = glob.glob("%s/log/%s.%.3feV.log" % (simdir, job_name, all_input["eVPKA"]))
         if len(logfiles)>0:
             print ("Fetching log file.")
-            lfile = np.loadtxt(logfiles[0])
+            lfile = np.atleast_2d(np.loadtxt(logfiles[0]))
             logindex = len(lfile)
             mpiprint ("Resuming simulation from iteration %d." % logindex)
         else:
@@ -522,12 +522,17 @@ def main():
         # simulation time value is not reset, so need to keep track of the difference 
         initial_time = float(lmp.get_thermo('time'))
 
+        propagated = False
         for k in range(maxloops):
             lmp.command('run %d' % nsteps)
             current_time = float(lmp.get_thermo('time'))
             if (current_time-initial_time) > minruntime:
                 mpiprint("Reached minimum run time, propagation complete.")
+                propagated = True
                 break
+
+        if not propagated:
+            raise RuntimeError(f"Minimum runtime was not reached within {maxloops * nsteps} steps")
 
         # finish off with CG minimisation
         if runCG:
